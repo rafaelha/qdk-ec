@@ -21,9 +21,9 @@ use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
-use std::time::Instant;
 #[cfg(feature = "cli")]
 use structdoc::StructDoc;
+use web_time::Instant;
 
 #[derive(Clone)]
 struct Edge {
