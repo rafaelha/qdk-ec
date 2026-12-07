@@ -218,6 +218,7 @@ impl WindowCoordinator {
         let token = self.cancellation.read().await.clone();
         let mut pins = StatePins::new(&self.pinned_gadgets);
         let mut handles = vec![];
+        let mut missing_outcomes = vec![];
         {
             let gadgets = self.gadgets.read().await;
             pins.retain(window.iter().chain(commit_region).copied());
@@ -225,6 +226,7 @@ impl WindowCoordinator {
                 let gadget = gadgets.get(&window_gid).ok_or_else(missing("gadget", window_gid))?;
                 if let Err(handle) = check_or_future(&gadget.outcomes, token.clone()) {
                     handles.push(handle);
+                    missing_outcomes.push(window_gid);
                 }
             }
             // Also wait for outcomes of all commit_region gadgets
@@ -234,8 +236,19 @@ impl WindowCoordinator {
                     && let Err(handle) = check_or_future(&gadget.outcomes, token.clone())
                 {
                     handles.push(handle);
+                    missing_outcomes.push(cgid);
                 }
             }
+        }
+        if !missing_outcomes.is_empty() {
+            self.record_wait(
+                center_gid,
+                trace::window_wait_event::Reason::Syndrome,
+                Vec::new,
+                || missing_outcomes,
+                || window.iter().copied().collect(),
+            )
+            .await;
         }
         futures_util::future::join_all(handles).await;
         if token.is_cancelled() {
@@ -338,7 +351,7 @@ impl WindowCoordinator {
         // when a hyperedge connects to some remote check models outside the window, we simply
         // connect the hyperedge to a virtual vertex.
 
-        let terminal_gids = self.await_error_models(window).await?;
+        let terminal_gids = self.await_error_models(center_gid, window).await?;
         span.timed_event("inputs_ready");
         // Bound graph construction only after every circuit dependency is ready.
         // Ready work includes graph preparation, but never input-dependent waits.

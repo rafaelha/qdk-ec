@@ -16,7 +16,7 @@ pub struct Shot {
 pub struct Event {
     #[prost(uint64, tag = "1")]
     pub timestamp_ns: u64,
-    #[prost(oneof = "event::Event", tags = "2, 3, 4, 5, 6, 7, 8")]
+    #[prost(oneof = "event::Event", tags = "2, 3, 4, 5, 6, 7, 8, 9")]
     pub event: ::core::option::Option<event::Event>,
 }
 /// Nested message and enum types in `Event`.
@@ -38,6 +38,8 @@ pub mod event {
         WindowExplore(super::WindowExploreEvent),
         #[prost(message, tag = "8")]
         SyndromeReady(super::SyndromeReadyEvent),
+        #[prost(message, tag = "9")]
+        WindowWait(super::WindowWaitEvent),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -140,4 +142,91 @@ pub struct SyndromeReadyEvent {
     /// The gadget GID that owns this check model.
     #[prost(uint64, tag = "2")]
     pub gid: u64,
+}
+/// Emitted when a leader's decode starts to wait, before it waits. The leader
+/// is still waiting until its next WindowWaitEvent or its DecodeEvent, so a
+/// leader whose last event is a wait never decoded: in a deadlock this names
+/// what it waits for.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct WindowWaitEvent {
+    #[prost(uint64, tag = "1")]
+    pub center_gid: u64,
+    #[prost(enumeration = "window_wait_event::Reason", tag = "2")]
+    pub reason: i32,
+    /// MANDATORY_PORT: the unconnected output ports it waits for.
+    #[prost(message, repeated, tag = "3")]
+    pub ports: ::prost::alloc::vec::Vec<window_wait_event::Port>,
+    /// The other reasons: the gadgets it waits for. RESERVATION: the leader
+    /// holding this gadget, or the window gadgets other leaders hold. HISTORY in
+    /// `serial` mode: the lowest-gid predecessor not yet committed.
+    #[prost(uint64, repeated, tag = "4")]
+    pub gids: ::prost::alloc::vec::Vec<u64>,
+    /// The gadgets the window has found so far; empty for HISTORY, which waits
+    /// before exploring.
+    #[prost(uint64, repeated, tag = "5")]
+    pub explored_gids: ::prost::alloc::vec::Vec<u64>,
+}
+/// Nested message and enum types in `WindowWaitEvent`.
+pub mod window_wait_event {
+    /// An output port: output `port` of gadget `gid`.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+    pub struct Port {
+        #[prost(uint64, tag = "1")]
+        pub gid: u64,
+        #[prost(uint64, tag = "2")]
+        pub port: u64,
+    }
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Reason {
+        Unspecified = 0,
+        /// Step 1: an output port within the mandatory zone is not connected yet.
+        MandatoryPort = 1,
+        /// Step 2: a mandatory-zone gadget's outcomes or syndrome are not ready.
+        Syndrome = 2,
+        /// `sliding` or `serial`: an earlier gadget is not committed yet.
+        History = 3,
+        /// Commit loop: another leader has reserved part of this window.
+        Reservation = 4,
+        /// The error models of a window gadget are not attached yet.
+        ErrorModels = 5,
+    }
+    impl Reason {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "REASON_UNSPECIFIED",
+                Self::MandatoryPort => "MANDATORY_PORT",
+                Self::Syndrome => "SYNDROME",
+                Self::History => "HISTORY",
+                Self::Reservation => "RESERVATION",
+                Self::ErrorModels => "ERROR_MODELS",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "REASON_UNSPECIFIED" => Some(Self::Unspecified),
+                "MANDATORY_PORT" => Some(Self::MandatoryPort),
+                "SYNDROME" => Some(Self::Syndrome),
+                "HISTORY" => Some(Self::History),
+                "RESERVATION" => Some(Self::Reservation),
+                "ERROR_MODELS" => Some(Self::ErrorModels),
+                _ => None,
+            }
+        }
+    }
 }

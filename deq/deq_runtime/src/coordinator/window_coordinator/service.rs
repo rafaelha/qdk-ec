@@ -766,7 +766,7 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
             .await
             .ok_or_else(|| Status::cancelled("decode cancelled"))?;
 
-        self.await_error_models(&explored.gadgets).await?;
+        self.await_error_models(gid, &explored.gadgets).await?;
         self.wait_for_history_commitment(gid).await?;
 
         // Step 3: Explore lookahead zone (non-blocking BFS, lookahead_radius more hops).
@@ -782,7 +782,7 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
                 return Err(Status::cancelled("decode cancelled"));
             }
 
-            self.await_error_models(&explored.gadgets).await?;
+            self.await_error_models(gid, &explored.gadgets).await?;
             let remote_check_owners = if self.config.buffer_radius == 0 {
                 HashMap::new()
             } else {
@@ -814,6 +814,14 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
                     let mut rx = gadget.state.subscribe();
                     let token_c = token.clone();
                     drop(gadgets);
+                    self.record_wait(
+                        gid,
+                        trace::window_wait_event::Reason::Reservation,
+                        Vec::new,
+                        || vec![other],
+                        || explored.gadgets.iter().copied().collect(),
+                    )
+                    .await;
                     let resolved = tokio::select! {
                         result = rx.wait_for(|state| state.reserved_by.is_none()) => {
                             result.ok().map(|state| state.clone())
@@ -923,6 +931,14 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
                 }
             }
             drop(gadgets);
+            self.record_wait(
+                gid,
+                trace::window_wait_event::Reason::Reservation,
+                Vec::new,
+                || blocking_gids.clone(),
+                || explored.gadgets.iter().copied().collect(),
+            )
+            .await;
             futures_util::future::join_all(watchers).await;
         };
 
@@ -1199,7 +1215,7 @@ impl WindowCoordinator {
         if modifiers.is_empty() {
             return Ok(vec![]);
         }
-        self.await_error_models(&HashSet::from([gid])).await?;
+        self.await_error_models(gid, &HashSet::from([gid])).await?;
         let cid = self
             .gadgets
             .read()

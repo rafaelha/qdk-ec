@@ -28,6 +28,7 @@ message Event {
     DecodeFinishedEvent decode_finished = 6;
     WindowExploreEvent window_explore = 7;
     SyndromeReadyEvent syndrome_ready = 8;
+    WindowWaitEvent window_wait = 9;
   }
 }
 
@@ -113,4 +114,40 @@ message SyndromeReadyEvent {
   uint64 cid = 1;
   // The gadget GID that owns this check model.
   uint64 gid = 2;
+}
+
+// Emitted when a leader's decode starts to wait, before it waits. The leader
+// is still waiting until its next WindowWaitEvent or its DecodeEvent, so a
+// leader whose last event is a wait never decoded: in a deadlock this names
+// what it waits for.
+message WindowWaitEvent {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // Step 1: an output port within the mandatory zone is not connected yet.
+    MANDATORY_PORT = 1;
+    // Step 2: a mandatory-zone gadget's outcomes or syndrome are not ready.
+    SYNDROME = 2;
+    // `sliding` or `serial`: an earlier gadget is not committed yet.
+    HISTORY = 3;
+    // Commit loop: another leader has reserved part of this window.
+    RESERVATION = 4;
+    // The error models of a window gadget are not attached yet.
+    ERROR_MODELS = 5;
+  }
+  // An output port: output `port` of gadget `gid`.
+  message Port {
+    uint64 gid = 1;
+    uint64 port = 2;
+  }
+  uint64 center_gid = 1;
+  Reason reason = 2;
+  // MANDATORY_PORT: the unconnected output ports it waits for.
+  repeated Port ports = 3;
+  // The other reasons: the gadgets it waits for. RESERVATION: the leader
+  // holding this gadget, or the window gadgets other leaders hold. HISTORY in
+  // `serial` mode: the lowest-gid predecessor not yet committed.
+  repeated uint64 gids = 4;
+  // The gadgets the window has found so far; empty for HISTORY, which waits
+  // before exploring.
+  repeated uint64 explored_gids = 5;
 }
