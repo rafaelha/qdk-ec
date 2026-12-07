@@ -96,6 +96,30 @@ pub struct DecodeFinishedEvent {
     /// global error ids, in commit and buffer regions alike.
     #[prost(message, repeated, tag = "2")]
     pub selected_errors: ::prost::alloc::vec::Vec<SelectedError>,
+    /// The decoding problem this window handed its decoder.
+    #[prost(message, optional, tag = "3")]
+    pub graph: ::core::option::Option<WindowGraph>,
+}
+/// The size of a window's decoding hypergraph, as its decoder saw it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowGraph {
+    /// Detectors of the window's check models: the hypergraph's vertices.
+    #[prost(uint64, tag = "1")]
+    pub detectors: u64,
+    /// Detectors no edge touches; their syndrome bits are ignored.
+    #[prost(uint64, tag = "2")]
+    pub unused_detectors: u64,
+    /// Fired detectors in this shot's syndrome, unused ones excluded.
+    #[prost(uint64, tag = "3")]
+    pub fired_detectors: u64,
+    /// Errors of the window's uncommitted gadgets that touch a window detector
+    /// or flip a logical target, before same-syndrome merging.
+    #[prost(uint64, tag = "4")]
+    pub errors: u64,
+    /// The decoder's edges after merging, by how many detectors each touches:
+    /// entry k counts the edges that touch k detectors.
+    #[prost(uint64, repeated, tag = "5")]
+    pub edges_by_degree: ::prost::alloc::vec::Vec<u64>,
 }
 /// One error of an executed error model: error `error_index` of model `eid`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

@@ -77,6 +77,24 @@ message DecodeFinishedEvent {
   // The errors the decoder selected for this window (its parity factor), as
   // global error ids, in commit and buffer regions alike.
   repeated SelectedError selected_errors = 2;
+  // The decoding problem this window handed its decoder.
+  WindowGraph graph = 3;
+}
+
+// The size of a window's decoding hypergraph, as its decoder saw it.
+message WindowGraph {
+  // Detectors of the window's check models: the hypergraph's vertices.
+  uint64 detectors = 1;
+  // Detectors no edge touches; their syndrome bits are ignored.
+  uint64 unused_detectors = 2;
+  // Fired detectors in this shot's syndrome, unused ones excluded.
+  uint64 fired_detectors = 3;
+  // Errors of the window's uncommitted gadgets that touch a window detector
+  // or flip a logical target, before same-syndrome merging.
+  uint64 errors = 4;
+  // The decoder's edges after merging, by how many detectors each touches:
+  // entry k counts the edges that touch k detectors.
+  repeated uint64 edges_by_degree = 5;
 }
 
 // One error of an executed error model: error `error_index` of model `eid`.

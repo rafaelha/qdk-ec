@@ -38,11 +38,9 @@ pub(crate) async fn load_projected_decoder(
 ) -> Result<LoadedDecoder, Status> {
     let hypergraph = prepared.hypergraph;
     let logical_flips = prepared.logical_flips;
-    let ignored_syndrome_vertices = if ignore_isolated_vertices {
-        Arc::new(edge_isolated_vertices(&hypergraph))
-    } else {
-        Arc::new(vec![])
-    };
+    let isolated_vertices = edge_isolated_vertices(&hypergraph);
+    let shape = GraphShape::of(&hypergraph, projection.base_errors.len(), isolated_vertices.len());
+    let ignored_syndrome_vertices = Arc::new(if ignore_isolated_vertices { isolated_vertices } else { vec![] });
     let decoding_hypergraph = retain_decoding_hypergraph.then(|| Arc::new(hypergraph.clone()));
     let edge_weights = Arc::new(hypergraph.hyperedges.iter().map(|edge| weight_of(edge.probability)).collect());
     let hard_suppressed_edges = Arc::new(
@@ -65,7 +63,41 @@ pub(crate) async fn load_projected_decoder(
         logical_flips,
         ignored_syndrome_vertices,
         projection: Arc::new(projection),
+        shape: Arc::new(shape),
     })
+}
+
+/// The size of a decoder-facing hypergraph, kept beside a cached graph so a
+/// cache hit can still report what its decoder was handed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GraphShape {
+    /// Vertices of the hypergraph.
+    pub detectors: u64,
+    /// Vertices no edge touches.
+    pub unused_detectors: u64,
+    /// Edges before same-syndrome merging.
+    pub errors: u64,
+    /// Entry `k` counts the edges that touch `k` vertices.
+    pub edges_by_degree: Vec<u64>,
+}
+
+impl GraphShape {
+    pub(crate) fn of(hypergraph: &blackbox_decoder::DecodingHypergraph, errors: usize, unused_detectors: usize) -> Self {
+        let mut edges_by_degree = vec![];
+        for edge in &hypergraph.hyperedges {
+            let degree = edge.vertices.len();
+            if edges_by_degree.len() <= degree {
+                edges_by_degree.resize(degree + 1, 0);
+            }
+            edges_by_degree[degree] += 1;
+        }
+        Self {
+            detectors: hypergraph.vertex_num,
+            unused_detectors: unused_detectors as u64,
+            errors: errors as u64,
+            edges_by_degree,
+        }
+    }
 }
 
 /// Exclude syndrome-invisible logical alternatives from the authoritative
@@ -282,6 +314,8 @@ pub struct LoadedDecoder {
     /// probability and loss updates into the loaded decoder's edge numbering.
     /// Shared because cached [`LoadedDecoder`] values are cloned per shot.
     pub projection: Arc<DecodeProjection>,
+    /// The loaded graph's size, which outlives the graph itself.
+    pub shape: Arc<GraphShape>,
 }
 
 impl LoadedDecoder {
