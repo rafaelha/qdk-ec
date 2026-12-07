@@ -96,8 +96,8 @@ pub(crate) fn build_loss_info(loss_sites: &[RawLossSite], error_reference: &[Err
     blackbox_decoder::LossInfo { sites }
 }
 
-fn loss_imputation_rng(seed: u64, gid: u64) -> ChaCha8Rng {
-    let components = [seed.to_le_bytes(), gid.to_le_bytes(), *b"deq-loss"];
+fn loss_imputation_rng(seed: u64, shot: u64, gid: u64) -> ChaCha8Rng {
+    let components = [seed.to_le_bytes(), shot.to_le_bytes(), gid.to_le_bytes(), *b"deq-loss"];
     let mut rng_seed = [0; 32];
     for (destination, component) in rng_seed.as_chunks_mut::<8>().0.iter_mut().zip(components) {
         destination.copy_from_slice(&component);
@@ -105,10 +105,42 @@ fn loss_imputation_rng(seed: u64, gid: u64) -> ChaCha8Rng {
     ChaCha8Rng::from_seed(rng_seed)
 }
 
+/// Random imputation of lost measurement bits, one fresh draw per shot.
+///
+/// A coordinator numbers its gadgets from 1 again after every reset, and the
+/// static controller resets it before every shot, so `(seed, gid)` alone repeats
+/// the same imputed bits in every shot of a session. The reset count tells the
+/// shots apart.
+#[derive(Debug)]
+pub(crate) struct LossImputation {
+    seed: u64,
+    shot: std::sync::atomic::AtomicU64,
+}
+
+impl LossImputation {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self {
+            seed,
+            shot: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Start the next shot: called on every coordinator reset.
+    pub(crate) fn next_shot(&self) {
+        self.shot.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn apply(&self, outcomes: &mut crate::util::BitVector, loss_mask: Option<&crate::util::BitVector>, gid: u64) {
+        let shot = self.shot.load(std::sync::atomic::Ordering::Relaxed);
+        apply_loss_random_imputation(outcomes, loss_mask, self.seed, shot, gid);
+    }
+}
+
 pub(crate) fn apply_loss_random_imputation(
     outcomes: &mut crate::util::BitVector,
     loss_mask: Option<&crate::util::BitVector>,
     seed: u64,
+    shot: u64,
     gid: u64,
 ) {
     use crate::misc::bit_vector;
@@ -124,7 +156,7 @@ pub(crate) fn apply_loss_random_imputation(
     if bit_vector::is_zero(loss_mask) {
         return;
     }
-    let mut rng = loss_imputation_rng(seed, gid);
+    let mut rng = loss_imputation_rng(seed, shot, gid);
     let mut random = vec![0; outcomes.data.len()];
     rng.fill_bytes(&mut random);
     for ((outcome, mask), random) in outcomes.data.iter_mut().zip(&loss_mask.data).zip(random) {
