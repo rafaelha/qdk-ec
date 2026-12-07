@@ -3361,3 +3361,38 @@ fn cache_key_built_from_helpers_distinguishes_commit_regions() {
 #[cfg(test)]
 #[path = "window_coordinator_incoming_test.rs"]
 mod incoming_tests;
+
+#[tokio::test]
+async fn a_window_blocked_on_an_unconnected_output_records_the_port_it_waits_for() {
+    let coordinator = WindowCoordinator::new(
+        serde_json::json!({"buffer_radius": 1, "trace_in_memory": true}),
+        DynDecoder::Mock(Arc::new(MockDecoder::new())),
+    );
+    // Gadget 1's output 0 feeds nothing yet, and gadget 1 is within the
+    // buffer radius of itself: the mandatory zone must wait for it.
+    coordinator
+        .gadgets
+        .write()
+        .await
+        .insert(1, history_gadget(1, GadgetState::default(), None));
+    let mut pins = StatePins::new(&coordinator.pinned_gadgets);
+    let explored = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        coordinator.explore_mandatory_zone(1, &mut pins),
+    )
+    .await;
+    assert!(explored.is_err(), "the zone waits for the unconnected output");
+    let events = coordinator.trace_shot.lock().await.events.clone();
+    let waits: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.event {
+            Some(trace::event::Event::WindowWait(w)) => Some(w.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(waits.len(), 1);
+    assert_eq!(waits[0].center_gid, 1);
+    assert_eq!(waits[0].reason, trace::window_wait_event::Reason::MandatoryPort as i32);
+    assert_eq!(waits[0].ports, vec![trace::window_wait_event::Port { gid: 1, port: 0 }]);
+    assert_eq!(waits[0].explored_gids, vec![1]);
+}

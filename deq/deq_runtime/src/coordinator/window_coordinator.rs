@@ -588,6 +588,37 @@ impl WindowCoordinator {
             });
         }
     }
+
+    /// Record that `center_gid`'s decode is about to wait, and for what.
+    /// `ports` and `gids` are built only when tracing.
+    async fn record_wait(
+        &self,
+        center_gid: u64,
+        reason: trace::window_wait_event::Reason,
+        ports: impl FnOnce() -> Vec<(u64, u64)>,
+        gids: impl FnOnce() -> Vec<u64>,
+        explored_gids: impl FnOnce() -> Vec<u64>,
+    ) {
+        if !self.config.tracing() {
+            return;
+        }
+        let ports = ports()
+            .into_iter()
+            .map(|(gid, port)| trace::window_wait_event::Port { gid, port })
+            .collect();
+        let mut gids = gids();
+        gids.sort_unstable();
+        let mut explored_gids = explored_gids();
+        explored_gids.sort_unstable();
+        self.record_event(trace::event::Event::WindowWait(trace::WindowWaitEvent {
+            center_gid,
+            reason: reason as i32,
+            ports,
+            gids,
+            explored_gids,
+        }))
+        .await;
+    }
 }
 
 #[cfg(test)]

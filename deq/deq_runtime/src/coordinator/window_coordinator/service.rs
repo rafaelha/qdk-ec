@@ -814,6 +814,14 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
                     let mut rx = gadget.state.subscribe();
                     let token_c = token.clone();
                     drop(gadgets);
+                    self.record_wait(
+                        gid,
+                        trace::window_wait_event::Reason::Reservation,
+                        Vec::new,
+                        || vec![other],
+                        || explored.gadgets.iter().copied().collect(),
+                    )
+                    .await;
                     let resolved = tokio::select! {
                         result = rx.wait_for(|state| state.reserved_by.is_none()) => {
                             result.ok().map(|state| state.clone())
@@ -923,6 +931,14 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
                 }
             }
             drop(gadgets);
+            self.record_wait(
+                gid,
+                trace::window_wait_event::Reason::Reservation,
+                Vec::new,
+                || blocking_gids.clone(),
+                || explored.gadgets.iter().copied().collect(),
+            )
+            .await;
             futures_util::future::join_all(watchers).await;
         };
 

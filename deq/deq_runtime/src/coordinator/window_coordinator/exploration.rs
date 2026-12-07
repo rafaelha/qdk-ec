@@ -2,6 +2,7 @@
 
 use super::collection::StatePins;
 use super::error_metadata::referenced_error_remotes;
+use super::trace::window_wait_event::Reason as WaitReason;
 use super::{ErrorModel, Gadget, WindowCoordinator, WindowParallelism};
 use crate::bin;
 use crate::misc::sync::{check_or_future, get_or_future};
@@ -106,10 +107,20 @@ impl WindowCoordinator {
                         && (self.config.buffer_radius == 0 || !gadget.is_free_hop)
                         && !gadget.state.borrow().committed
                 })
-                .map(|(_, gadget)| gadget.state.subscribe())
+                .map(|(other_gid, gadget)| (*other_gid, gadget.state.subscribe()))
                 .collect()
         };
-        for mut watcher in watchers {
+        if !watchers.is_empty() {
+            self.record_wait(
+                gid,
+                WaitReason::History,
+                Vec::new,
+                || watchers.iter().map(|(g, _)| *g).collect(),
+                Vec::new,
+            )
+            .await;
+        }
+        for (_, mut watcher) in watchers {
             tokio::select! {
                 result = watcher.wait_for(|state| state.committed) => {
                     result.map_err(|_| Status::cancelled("history predecessor removed"))?;
@@ -143,7 +154,7 @@ impl WindowCoordinator {
                     let committed = gadget.state.borrow().committed;
                     if current != gid && !gadget.is_free_hop && !committed {
                         pending.push(current);
-                        watcher = Some(gadget.state.subscribe());
+                        watcher = Some((current, gadget.state.subscribe()));
                         break;
                     }
                     visited.insert(current);
@@ -171,7 +182,9 @@ impl WindowCoordinator {
                 }
                 pins.retain(pending.iter().copied());
             }
-            if let Some(mut watcher) = watcher {
+            if let Some((ancestor, mut watcher)) = watcher {
+                self.record_wait(gid, WaitReason::History, Vec::new, || vec![ancestor], Vec::new)
+                    .await;
                 tokio::select! {
                     result = watcher.wait_for(|state| state.committed) => {
                         result.map_err(|_| Status::cancelled("history predecessor removed"))?;
@@ -223,6 +236,7 @@ impl WindowCoordinator {
             let my_dist = explored.center_distance[&fgid];
             let mut sync_neighbors: Vec<(u64, bool)> = vec![];
             let mut async_handles = vec![];
+            let mut async_ports: Vec<(u64, u64)> = vec![];
 
             {
                 let gadgets = self.gadgets.read().await;
@@ -275,6 +289,7 @@ impl WindowCoordinator {
                         Err(handle) => {
                             if my_dist < buffer_radius {
                                 async_handles.push(handle);
+                                async_ports.push((fgid, port as u64));
                             }
                         }
                     }
@@ -288,6 +303,16 @@ impl WindowCoordinator {
             }
 
             // Await async output handles.
+            if !async_ports.is_empty() {
+                self.record_wait(
+                    center_gid,
+                    WaitReason::MandatoryPort,
+                    || async_ports,
+                    Vec::new,
+                    || explored.gadgets.iter().copied().collect(),
+                )
+                .await;
+            }
             for handle in async_handles {
                 if let Some(connector) = handle.await {
                     if explored.gadgets.contains(&connector.gid) {
@@ -339,14 +364,26 @@ impl WindowCoordinator {
     pub(super) async fn await_mandatory_zone_syndrome(&self, explored: &ExploredWindow) -> Option<()> {
         let token = self.cancellation.read().await.clone();
         let mut outcomes = Vec::new();
+        let mut missing_outcomes = Vec::new();
         {
             let gadgets = self.gadgets.read().await;
             for gid in &explored.gadgets {
                 let gadget = gadgets.get(gid)?;
                 if let Err(handle) = check_or_future(&gadget.outcomes, token.clone()) {
                     outcomes.push(handle);
+                    missing_outcomes.push(*gid);
                 }
             }
+        }
+        if !missing_outcomes.is_empty() {
+            self.record_wait(
+                explored.center_gid,
+                WaitReason::Syndrome,
+                Vec::new,
+                || missing_outcomes,
+                || explored.gadgets.iter().copied().collect(),
+            )
+            .await;
         }
         join_all(outcomes).await;
         if token.is_cancelled() {
@@ -371,6 +408,7 @@ impl WindowCoordinator {
         // sets `check_model.syndrome`.  By awaiting syndrome here, we
         // transitively wait for all required physical measurements.
         let mut handles = vec![];
+        let mut missing_syndromes = Vec::new();
         {
             let check_models = self.check_models.read().await;
             for cid in &mandatory_cids {
@@ -378,8 +416,19 @@ impl WindowCoordinator {
                     && let Err(handle) = check_or_future(&check_model.syndrome, token.clone())
                 {
                     handles.push(handle);
+                    missing_syndromes.push(check_model.instance.gid);
                 }
             }
+        }
+        if !missing_syndromes.is_empty() {
+            self.record_wait(
+                explored.center_gid,
+                WaitReason::Syndrome,
+                Vec::new,
+                || missing_syndromes,
+                || explored.gadgets.iter().copied().collect(),
+            )
+            .await;
         }
         futures_util::future::join_all(handles).await;
         if token.is_cancelled() {
