@@ -23,7 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # This fork runs Linux only: QEC Studio builds deq for Linux and wasm.
+        os: [ubuntu-latest]
         toolchain: [stable]
     env:
       # Override the local native default for every Cargo invocation because
@@ -141,7 +142,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # This fork runs Linux only: QEC Studio builds deq for Linux and wasm.
+        os: [ubuntu-latest]
     steps:
       - name: Require Rust, Python, and lint checks to pass
         run: |
@@ -155,7 +157,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # This fork runs Linux only: QEC Studio builds deq for Linux and wasm.
+        os: [ubuntu-latest]
     env:
       RUSTFLAGS: ${{ matrix.os == 'macos-latest' && '-C target-feature=+aes' || '-C target-cpu=x86-64-v3' }}
 
