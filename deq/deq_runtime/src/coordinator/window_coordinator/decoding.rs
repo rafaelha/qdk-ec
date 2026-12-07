@@ -7,7 +7,7 @@ use crate::coordinator::DecoderCacheKey;
 use crate::coordinator::decoder_cache_key::{ErrorModelFingerprint, etype_digest, fingerprints_with_digests};
 use crate::coordinator::loss_handler::{RawLossSite, has_loss_model};
 use crate::coordinator::reweight_handler::{
-    ProjectedErrors, apply_reweights, correction_weights, decode_projected, deduplicate_decoder_input,
+    GraphShape, ProjectedErrors, apply_reweights, correction_weights, decode_projected, deduplicate_decoder_input,
     edge_isolated_vertices, hard_decoding_hypergraph, ignore_edge_isolated_history_vertices, load_projected_decoder,
     prepare_decoder, probability_reweights,
 };
@@ -104,7 +104,20 @@ pub(super) struct PreparedWindow {
     pub(super) hypergraph: Arc<SharedDecodingHypergraph>,
     pub(super) errors: Arc<Vec<ErrorIndex>>,
     pub(super) ignored_vertices: Vec<u64>,
+    pub(super) shape: GraphShape,
     pub(super) loaded_hid: tokio::sync::OnceCell<u64>,
+}
+
+/// A window's graph size with the fired detectors of the syndrome its decoder
+/// was handed, unused detectors already cleared.
+fn traced_graph(shape: &GraphShape, syndrome: &BitVector) -> trace::WindowGraph {
+    trace::WindowGraph {
+        detectors: shape.detectors,
+        unused_detectors: shape.unused_detectors,
+        fired_detectors: (0..syndrome.size).filter(|&i| get_bit(syndrome, i)).count() as u64,
+        errors: shape.errors,
+        edges_by_degree: shape.edges_by_degree.clone(),
+    }
 }
 
 /// Compute the sorted vector of local CIDs in the commit region.
@@ -547,7 +560,7 @@ impl WindowCoordinator {
         span.add_event(Event::new("relative_program"));
         span.add_event(Event::new("committing"));
 
-        let (parity_factor, errors, correction_weights, forced_gap_problem) = self
+        let (parity_factor, errors, correction_weights, forced_gap_problem, window_graph) = self
             .decode_parity_factor(
                 committing_cids,
                 &logical_targets,
@@ -571,6 +584,7 @@ impl WindowCoordinator {
                 .iter()
                 .map(|&(eid, error_index)| trace::SelectedError { eid, error_index })
                 .collect(),
+            graph: window_graph,
         }))
         .await;
         span.add_property(|| ("parity_factor", format!("{selected_errors:?}")));
@@ -887,6 +901,7 @@ impl WindowCoordinator {
         let (mut hypergraph, mut errors, mut logical_flips) = self
             .decoding_hypergraph(committing_cids, &[], window_gids, relative_program, mapping, error_models)
             .await;
+        let base_errors = errors.len();
         let owned_error_models: HashSet<_> = mapping
             .global_eid_of
             .iter()
@@ -903,11 +918,13 @@ impl WindowCoordinator {
         }
         let hypergraph = hard_decoding_hypergraph(hypergraph, &logical_flips);
         let ignored_vertices = edge_isolated_vertices(&hypergraph);
+        let shape = GraphShape::of(&hypergraph, base_errors, ignored_vertices.len());
         let hypergraph = Arc::new(SharedDecodingHypergraph::new(hypergraph));
         Arc::new(PreparedWindow {
             hypergraph,
             errors,
             ignored_vertices,
+            shape,
             loaded_hid: tokio::sync::OnceCell::new(),
         })
     }
@@ -1027,9 +1044,11 @@ impl WindowCoordinator {
             ProjectedErrors,
             Vec<f64>,
             Option<Result<CausalGapProblem, Status>>,
+            Option<trace::WindowGraph>,
         ),
         Status,
     > {
+        let tracing = self.config.tracing();
         let decoder_seed = {
             let gadgets = self.gadgets.read().await;
             crate::coordinator::common_decoder_seed(
@@ -1157,6 +1176,7 @@ impl WindowCoordinator {
                 ProjectedErrors::shared(Arc::clone(&prepared.errors)),
                 weights,
                 None,
+                tracing.then(|| traced_graph(&prepared.shape, &syndrome)),
             ));
         }
 
@@ -1223,6 +1243,7 @@ impl WindowCoordinator {
                     assert_parity_factor(loaded.decoding_hypergraph.as_ref().unwrap(), &parity_factor, &decode_syndrome);
                 }
                 let weights = loaded.correction_weights(&parity_factor, &projected.reweights);
+                let window_graph = tracing.then(|| traced_graph(&loaded.shape, &decode_syndrome));
                 let forced_gap_problem = if self.config.forced_gap {
                     let mut graph = loaded.projection.base_hypergraph.clone();
                     apply_reweights(&mut graph, probability_reweights.iter().copied());
@@ -1251,7 +1272,7 @@ impl WindowCoordinator {
                 } else {
                     None
                 };
-                return Ok((parity_factor, projected.errors, weights, forced_gap_problem));
+                return Ok((parity_factor, projected.errors, weights, forced_gap_problem, window_graph));
             }
         }
 
@@ -1292,6 +1313,7 @@ impl WindowCoordinator {
                 .config
                 .forced_gap
                 .then(|| (decoding_hypergraph.clone(), Arc::clone(&errors)));
+            let base_errors = errors.len();
             let mut errors = errors;
             let mut logical_flips = logical_flips;
             if deduplicate {
@@ -1303,7 +1325,9 @@ impl WindowCoordinator {
                 logical_flips = prepared.logical_flips.as_ref().clone();
             }
             let mut syndrome = syndrome;
-            ignore_edge_isolated_history_vertices(&decoding_hypergraph, &mut syndrome);
+            let unused = ignore_edge_isolated_history_vertices(&decoding_hypergraph, &mut syndrome);
+            let window_graph =
+                tracing.then(|| traced_graph(&GraphShape::of(&decoding_hypergraph, base_errors, unused), &syndrome));
             let hard_hypergraph = hard_decoding_hypergraph(decoding_hypergraph.clone(), &logical_flips);
             let parity_factor = self
                 .decode_temporary(
@@ -1342,7 +1366,7 @@ impl WindowCoordinator {
             } else {
                 None
             };
-            return Ok((parity_factor, errors, weights, forced_gap_problem));
+            return Ok((parity_factor, errors, weights, forced_gap_problem, window_graph));
         };
 
         // Load the stable base graph before any shot's loss is applied. Keep
@@ -1378,6 +1402,7 @@ impl WindowCoordinator {
             assert_parity_factor(loaded.decoding_hypergraph.as_ref().unwrap(), &parity_factor, &decode_syndrome);
         }
         let weights = loaded.correction_weights(&parity_factor, &projected.reweights);
+        let window_graph = tracing.then(|| traced_graph(&loaded.shape, &decode_syndrome));
         let forced_gap_problem = if self.config.forced_gap {
             let mut graph = loaded.projection.base_hypergraph.clone();
             apply_reweights(&mut graph, probability_reweights.iter().copied());
@@ -1405,7 +1430,7 @@ impl WindowCoordinator {
         } else {
             None
         };
-        Ok((parity_factor, projected.errors, weights, forced_gap_problem))
+        Ok((parity_factor, projected.errors, weights, forced_gap_problem, window_graph))
     }
 
     async fn shot_probability_reweights(

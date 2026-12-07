@@ -6594,3 +6594,158 @@ async fn in_memory_trace_and_raw_syndrome_outlive_the_commit() {
         "an in-memory trace keeps no past shots"
     );
 }
+
+/// What one decode traced and what its decoder received: the hypergraph and
+/// syndrome the mock recorded.
+struct DecodedWindow {
+    traced: Option<trace::WindowGraph>,
+    received: deq_runtime::decoder::blackbox_decoder::DecodingHypergraph,
+    syndrome: BitVector,
+}
+
+/// Decode one checked gadget per shot. Its check model has two checks on its
+/// one measurement, and its error model two errors on the first check and one
+/// that touches nothing, so the second check is unused.
+async fn decode_windows(config: serde_json::Value, shots: usize) -> (Vec<DecodedWindow>, usize) {
+    let mock = make_mock_decoder();
+    let coord = WindowCoordinator::new(config, DynDecoder::Mock(mock.clone()));
+    let mut library = make_test_library();
+    let check = || bin::check_model_type::Check {
+        measurements: vec![bin::check_model_type::RemoteMeasurement {
+            measurement_index: 0,
+            remote_gadget: None,
+        }],
+        ..Default::default()
+    };
+    library.check_model_types.push(bin::CheckModelType {
+        ctype: 31,
+        gtype: 1,
+        checks: vec![check(), check()],
+        ..Default::default()
+    });
+    let error = |probability, checks| bin::error_model_type::Error {
+        probability,
+        checks,
+        ..Default::default()
+    };
+    let on_first_check = || {
+        vec![bin::error_model_type::RemoteCheck {
+            check_index: 0,
+            remote_check_model: None,
+        }]
+    };
+    library.error_model_types.push(bin::ErrorModelType {
+        etype: 31,
+        ctype: 31,
+        errors: vec![error(0.1, on_first_check()), error(0.2, on_first_check()), error(0.3, vec![])],
+        ..Default::default()
+    });
+    Coordinator::load_library(&coord, Request::new(library)).await.unwrap();
+    // Both checks fire; the unused one is cleared before decoding.
+    mock.set_response(vec![0b1000_0000], vec![0]).await;
+    let mut traced = vec![];
+    for _ in 0..shots {
+        let gid = exec_gadget(&coord, make_gadget(0, 1, vec![])).await;
+        let cid = exec_check_model(&coord, make_check_model(0, 31, gid)).await;
+        exec_error_model(&coord, make_error_model(0, 31, cid)).await;
+        Coordinator::decode(
+            &coord,
+            Request::new(deq_runtime::coordinator::Outcomes {
+                gid,
+                outcomes: Some(BitVector {
+                    size: 1,
+                    data: vec![0b1000_0000],
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        traced.extend(coord.trace_shot.lock().await.events.iter().filter_map(|e| match &e.event {
+            Some(trace::event::Event::DecodeFinished(f)) => Some(f.graph.clone()),
+            _ => None,
+        }));
+        reset_shot(&coord).await;
+    }
+    let state = mock.state.read().await;
+    let received: Vec<_> = if state.decode_loaded_calls.is_empty() {
+        state
+            .decode_calls
+            .iter()
+            .map(|c| (c.hypergraph.clone(), c.syndrome.clone()))
+            .collect()
+    } else {
+        state
+            .decode_loaded_calls
+            .iter()
+            .map(|c| (state.loaded_hypergraphs[&c.hid].clone(), c.syndrome.clone()))
+            .collect()
+    };
+    assert_eq!(traced.len(), received.len(), "one trace per decode");
+    let windows = traced
+        .into_iter()
+        .zip(received)
+        .map(|(traced, (received, syndrome))| DecodedWindow {
+            traced,
+            received,
+            syndrome,
+        })
+        .collect();
+    (windows, state.loaded_hypergraphs.len())
+}
+
+/// Every way a window reaches its decoder traces the graph and syndrome that
+/// decoder received: a prepared window, a one-off decoder, a decoder loaded
+/// into the cache and its cache hit on the next shot. Errors with the same
+/// detectors count once as an edge; an unused detector's fired bit is cleared.
+#[tokio::test]
+async fn every_decoder_path_traces_the_graph_it_was_handed() {
+    let merged = trace::WindowGraph {
+        detectors: 2,
+        unused_detectors: 1,
+        fired_detectors: 1,
+        errors: 2,
+        edges_by_degree: vec![0, 1],
+    };
+    for persistent_decoder in [false, true] {
+        for forced_gap in [false, true] {
+            let path = format!("persistent_decoder={persistent_decoder} forced_gap={forced_gap}");
+            let config = serde_json::json!({
+                "trace_in_memory": true,
+                "buffer_radius": 0,
+                "persistent_decoder": persistent_decoder,
+                "forced_gap": forced_gap,
+            });
+            let (windows, loaded) = decode_windows(config, 2).await;
+            // A persistent decoder loads the graph once and serves the next
+            // shot from its cache.
+            assert_eq!(loaded, usize::from(persistent_decoder), "{path}");
+            for w in &windows {
+                assert_eq!(w.traced.as_ref(), Some(&merged), "{path}");
+                let mut by_degree = vec![0; 2];
+                for edge in &w.received.hyperedges {
+                    by_degree[edge.vertices.len()] += 1;
+                }
+                assert_eq!(by_degree, merged.edges_by_degree, "{path}");
+                assert_eq!(w.received.vertex_num, merged.detectors, "{path}");
+                assert_eq!(
+                    deq_runtime::misc::bit_vector::to_sparse_indices(&w.syndrome),
+                    vec![0],
+                    "{path}"
+                );
+            }
+        }
+    }
+    let (unmerged, _) = decode_windows(
+        serde_json::json!({"trace_in_memory": true, "buffer_radius": 0, "merge_hyperedges": false}),
+        1,
+    )
+    .await;
+    assert_eq!(
+        unmerged[0].traced,
+        Some(trace::WindowGraph {
+            edges_by_degree: vec![0, 2],
+            ..merged
+        })
+    );
+}
