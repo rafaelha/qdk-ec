@@ -169,14 +169,17 @@ pub(crate) fn edge_isolated_vertices(hypergraph: &blackbox_decoder::DecodingHype
 }
 
 /// Clear syndrome bits for history-boundary vertices that no decoder edge can
-/// affect, while preserving the graph's stable vertex numbering.
+/// affect, while preserving the graph's stable vertex numbering. Returns how
+/// many vertices it ignored.
 pub(crate) fn ignore_edge_isolated_history_vertices(
     hypergraph: &blackbox_decoder::DecodingHypergraph,
     syndrome: &mut BitVector,
-) {
-    for vertex in edge_isolated_vertices(hypergraph) {
+) -> usize {
+    let isolated = edge_isolated_vertices(hypergraph);
+    for &vertex in &isolated {
         crate::misc::bit_vector::set_bit(syndrome, vertex, false);
     }
+    isolated.len()
 }
 
 /// Convert gadget-local `(error model, generator)` assignments into updates in

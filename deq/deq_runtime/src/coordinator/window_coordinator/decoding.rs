@@ -114,7 +114,7 @@ fn traced_graph(shape: &GraphShape, syndrome: &BitVector) -> trace::WindowGraph 
     trace::WindowGraph {
         detectors: shape.detectors,
         unused_detectors: shape.unused_detectors,
-        fired_detectors: bit_vector::to_sparse_indices(syndrome).len() as u64,
+        fired_detectors: (0..syndrome.size).filter(|&i| get_bit(syndrome, i)).count() as u64,
         errors: shape.errors,
         edges_by_degree: shape.edges_by_degree.clone(),
     }
@@ -1325,11 +1325,9 @@ impl WindowCoordinator {
                 logical_flips = prepared.logical_flips.as_ref().clone();
             }
             let mut syndrome = syndrome;
-            ignore_edge_isolated_history_vertices(&decoding_hypergraph, &mut syndrome);
-            let window_graph = tracing.then(|| {
-                let unused = edge_isolated_vertices(&decoding_hypergraph).len();
-                traced_graph(&GraphShape::of(&decoding_hypergraph, base_errors, unused), &syndrome)
-            });
+            let unused = ignore_edge_isolated_history_vertices(&decoding_hypergraph, &mut syndrome);
+            let window_graph =
+                tracing.then(|| traced_graph(&GraphShape::of(&decoding_hypergraph, base_errors, unused), &syndrome));
             let hard_hypergraph = hard_decoding_hypergraph(decoding_hypergraph.clone(), &logical_flips);
             let parity_factor = self
                 .decode_temporary(
