@@ -156,10 +156,13 @@ pub struct WindowWaitEvent {
     /// MANDATORY_PORT: the unconnected output ports it waits for.
     #[prost(message, repeated, tag = "3")]
     pub ports: ::prost::alloc::vec::Vec<window_wait_event::Port>,
-    /// The other reasons: the gadgets it waits for.
+    /// The other reasons: the gadgets it waits for. RESERVATION: the leader
+    /// holding this gadget, or the window gadgets other leaders hold. HISTORY in
+    /// `serial` mode: the lowest-gid predecessor not yet committed.
     #[prost(uint64, repeated, tag = "4")]
     pub gids: ::prost::alloc::vec::Vec<u64>,
-    /// The gadgets the window has found so far.
+    /// The gadgets the window has found so far; empty for HISTORY, which waits
+    /// before exploring.
     #[prost(uint64, repeated, tag = "5")]
     pub explored_gids: ::prost::alloc::vec::Vec<u64>,
 }
@@ -195,6 +198,8 @@ pub mod window_wait_event {
         History = 3,
         /// Commit loop: another leader has reserved part of this window.
         Reservation = 4,
+        /// The error models of a window gadget are not attached yet.
+        ErrorModels = 5,
     }
     impl Reason {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -208,6 +213,7 @@ pub mod window_wait_event {
                 Self::Syndrome => "SYNDROME",
                 Self::History => "HISTORY",
                 Self::Reservation => "RESERVATION",
+                Self::ErrorModels => "ERROR_MODELS",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -218,6 +224,7 @@ pub mod window_wait_event {
                 "SYNDROME" => Some(Self::Syndrome),
                 "HISTORY" => Some(Self::History),
                 "RESERVATION" => Some(Self::Reservation),
+                "ERROR_MODELS" => Some(Self::ErrorModels),
                 _ => None,
             }
         }

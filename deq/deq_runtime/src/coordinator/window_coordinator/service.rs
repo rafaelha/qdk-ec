@@ -766,7 +766,7 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
             .await
             .ok_or_else(|| Status::cancelled("decode cancelled"))?;
 
-        self.await_error_models(&explored.gadgets).await?;
+        self.await_error_models(gid, &explored.gadgets).await?;
         self.wait_for_history_commitment(gid).await?;
 
         // Step 3: Explore lookahead zone (non-blocking BFS, lookahead_radius more hops).
@@ -782,7 +782,7 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
                 return Err(Status::cancelled("decode cancelled"));
             }
 
-            self.await_error_models(&explored.gadgets).await?;
+            self.await_error_models(gid, &explored.gadgets).await?;
             let remote_check_owners = if self.config.buffer_radius == 0 {
                 HashMap::new()
             } else {
@@ -1215,7 +1215,7 @@ impl WindowCoordinator {
         if modifiers.is_empty() {
             return Ok(vec![]);
         }
-        self.await_error_models(&HashSet::from([gid])).await?;
+        self.await_error_models(gid, &HashSet::from([gid])).await?;
         let cid = self
             .gadgets
             .read()

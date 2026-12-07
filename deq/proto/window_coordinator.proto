@@ -131,6 +131,8 @@ message WindowWaitEvent {
     HISTORY = 3;
     // Commit loop: another leader has reserved part of this window.
     RESERVATION = 4;
+    // The error models of a window gadget are not attached yet.
+    ERROR_MODELS = 5;
   }
   // An output port: output `port` of gadget `gid`.
   message Port {
@@ -141,8 +143,11 @@ message WindowWaitEvent {
   Reason reason = 2;
   // MANDATORY_PORT: the unconnected output ports it waits for.
   repeated Port ports = 3;
-  // The other reasons: the gadgets it waits for.
+  // The other reasons: the gadgets it waits for. RESERVATION: the leader
+  // holding this gadget, or the window gadgets other leaders hold. HISTORY in
+  // `serial` mode: the lowest-gid predecessor not yet committed.
   repeated uint64 gids = 4;
-  // The gadgets the window has found so far.
+  // The gadgets the window has found so far; empty for HISTORY, which waits
+  // before exploring.
   repeated uint64 explored_gids = 5;
 }

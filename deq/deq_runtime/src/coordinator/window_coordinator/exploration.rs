@@ -110,15 +110,9 @@ impl WindowCoordinator {
                 .map(|(other_gid, gadget)| (*other_gid, gadget.state.subscribe()))
                 .collect()
         };
-        if !watchers.is_empty() {
-            self.record_wait(
-                gid,
-                WaitReason::History,
-                Vec::new,
-                || watchers.iter().map(|(g, _)| *g).collect(),
-                Vec::new,
-            )
-            .await;
+        if let Some(first) = watchers.iter().map(|(g, _)| *g).min() {
+            self.record_wait(gid, WaitReason::History, Vec::new, || vec![first], Vec::new)
+                .await;
         }
         for (_, mut watcher) in watchers {
             tokio::select! {
@@ -235,8 +229,8 @@ impl WindowCoordinator {
             }
             let my_dist = explored.center_distance[&fgid];
             let mut sync_neighbors: Vec<(u64, bool)> = vec![];
+            // Each unconnected output this zone must wait for, with its port.
             let mut async_handles = vec![];
-            let mut async_ports: Vec<(u64, u64)> = vec![];
 
             {
                 let gadgets = self.gadgets.read().await;
@@ -288,8 +282,7 @@ impl WindowCoordinator {
                         }
                         Err(handle) => {
                             if my_dist < buffer_radius {
-                                async_handles.push(handle);
-                                async_ports.push((fgid, port as u64));
+                                async_handles.push(((fgid, port as u64), handle));
                             }
                         }
                     }
@@ -302,18 +295,18 @@ impl WindowCoordinator {
                 explored.enqueue_interior(gid, buffer_radius, is_free_hop);
             }
 
-            // Await async output handles.
-            if !async_ports.is_empty() {
+            // Await async output handles, recording before each wait the
+            // outputs still unconnected.
+            let ports: Vec<(u64, u64)> = async_handles.iter().map(|(port, _)| *port).collect();
+            for (index, (_, handle)) in async_handles.into_iter().enumerate() {
                 self.record_wait(
                     center_gid,
                     WaitReason::MandatoryPort,
-                    || async_ports,
+                    || ports[index..].to_vec(),
                     Vec::new,
                     || explored.gadgets.iter().copied().collect(),
                 )
                 .await;
-            }
-            for handle in async_handles {
                 if let Some(connector) = handle.await {
                     if explored.gadgets.contains(&connector.gid) {
                         continue;
@@ -858,9 +851,10 @@ impl WindowCoordinator {
         dependencies
     }
 
-    pub(super) async fn await_error_models(&self, window: &HashSet<u64>) -> Result<HashSet<u64>, Status> {
+    pub(super) async fn await_error_models(&self, center_gid: u64, window: &HashSet<u64>) -> Result<HashSet<u64>, Status> {
         let token = self.cancellation.read().await.clone();
         let mut readiness = vec![];
+        let mut unready = vec![];
         let mut terminal_gids = HashSet::new();
         {
             let gadgets = self.gadgets.read().await;
@@ -884,8 +878,19 @@ impl WindowCoordinator {
                     terminal_gids.insert(*gid);
                 } else if let Err(handle) = check_or_future(&check.error_model_ready, token.clone()) {
                     readiness.push(handle);
+                    unready.push(*gid);
                 }
             }
+        }
+        if !unready.is_empty() {
+            self.record_wait(
+                center_gid,
+                WaitReason::ErrorModels,
+                Vec::new,
+                || unready,
+                || window.iter().copied().collect(),
+            )
+            .await;
         }
         join_all(readiness).await;
         if token.is_cancelled() {
