@@ -3,7 +3,7 @@
 use super::collection::StatePins;
 use super::error_metadata::{CachedErrorRemotes, terminal_check_shape, terminal_shape_fits};
 use super::{CheckModel, ErrorModel, ExplorePhase, Gadget, GadgetState, PendingPortReferral, WindowCoordinator, trace};
-use crate::coordinator::loss_handler::{apply_loss_random_imputation, has_loss_model};
+use crate::coordinator::loss_handler::has_loss_model;
 use crate::decoder::blackbox_decoder;
 use crate::misc::bit_vector;
 use crate::misc::bit_vector::{get_bit, set_bit};
@@ -703,8 +703,8 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
             // every downstream consumer (syndrome calc, pauli-frame tracker,
             // window decoder) reads a single consistent imputed value per
             // measurement bit.
-            if let Some(seed) = self.loss_imputation_seed {
-                apply_loss_random_imputation(&mut outcome_data, outcomes.loss_mask.as_ref(), seed, gid);
+            if let Some(imputation) = &self.loss_imputation {
+                imputation.apply(&mut outcome_data, outcomes.loss_mask.as_ref(), gid);
             }
             // Record the observed atom losses for envelope-matching reweighting:
             // the local measurement indices flagged as losses. Only kept when the
@@ -1007,6 +1007,9 @@ impl coordinator::coordinator_server::Coordinator for WindowCoordinator {
         self.pending_referring_by_cid.lock().await.clear();
         self.pending_referring_by_port.lock().await.clear();
         *self.next_gid.lock().await = 1;
+        if let Some(imputation) = &self.loss_imputation {
+            imputation.next_shot();
+        }
         *self.next_cid.lock().await = 1;
         *self.next_eid.lock().await = 1;
         self.pauli_frame_tracker.lock().await.reset();

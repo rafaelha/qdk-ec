@@ -25,7 +25,7 @@ use crate::bin;
 use crate::coordinator;
 use crate::coordinator::decoder_cache_key::{etype_digest, fingerprints_with_digests};
 use crate::coordinator::forced_gap_handler::{ForcedGapGraph, ForcedGapProblem};
-use crate::coordinator::loss_handler::{RawLossSite, apply_loss_random_imputation, has_loss_model};
+use crate::coordinator::loss_handler::{LossImputation, RawLossSite, has_loss_model};
 use crate::coordinator::reweight_handler::{
     ProjectedErrors, apply_reweights, correction_weights, decode_projected, deduplicate_decoder_input,
     hard_decoding_hypergraph, load_projected_decoder, prepare_decoder, probability_reweights,
@@ -236,8 +236,8 @@ pub struct MonolithicCoordinator {
     /// Tracks active spawned tasks; reset() waits for all to finish before clearing state.
     pub task_counter: Arc<TaskCounter>,
     pub(crate) decoding_slots: Arc<Semaphore>,
-    /// Deterministic loss imputation keyed by seed, gadget, and measurement.
-    loss_imputation_seed: Option<u64>,
+    /// Deterministic loss imputation keyed by seed, shot, gadget, and measurement.
+    loss_imputation: Option<LossImputation>,
     /// Validated loss strategy, built from ``config.loss_strategy`` and
     /// ``config.loss_config`` at construction.
     pub loss_handler: LossHandler,
@@ -322,12 +322,10 @@ impl MonolithicCoordinator {
             .decoder_reweighting
             .use_loaded(config.persistent_decoder, gap_decoder.as_ref().unwrap_or(&decoder).features())
             .unwrap_or_else(|error| panic!("invalid gap decoder reweighting configuration: {error}"));
-        let loss_imputation_seed = if config.loss_random_imputation {
+        let loss_imputation = config.loss_random_imputation.then(|| {
             use rand::Rng;
-            Some(config.loss_random_imputation_seed.unwrap_or_else(|| rand::rng().next_u64()))
-        } else {
-            None
-        };
+            LossImputation::new(config.loss_random_imputation_seed.unwrap_or_else(|| rand::rng().next_u64()))
+        });
         let loss_handler = LossHandler::new(config.loss_strategy, config.loss_config.clone())
             .unwrap_or_else(|error| panic!("invalid loss configuration: {error}"));
         let symbolic_propagator = (config.forced_gap || decoder.features().contains(DecoderFeatures::OBSERVABLES))
@@ -364,7 +362,7 @@ impl MonolithicCoordinator {
             cancellation: RwLock::default(),
             task_counter: TaskCounter::new(),
             decoding_slots,
-            loss_imputation_seed,
+            loss_imputation,
             loss_handler,
             use_loaded_reweights,
             decoded: Default::default(),
@@ -1911,8 +1909,8 @@ impl coordinator::coordinator_server::Coordinator for MonolithicCoordinator {
         // downstream consumer (syndrome calculation, pauli-frame tracker,
         // ...) reads `gadget.outcomes` and benefits from a single
         // consistent imputed value per measurement bit.
-        if let Some(seed) = self.loss_imputation_seed {
-            apply_loss_random_imputation(&mut outcome_data, outcomes.loss_mask.as_ref(), seed, gid);
+        if let Some(imputation) = &self.loss_imputation {
+            imputation.apply(&mut outcome_data, outcomes.loss_mask.as_ref(), gid);
         }
         // Record the observed atom losses for the loss pipeline: the set of local
         // measurement indices flagged as losses. Only kept when the strategy uses
@@ -1994,6 +1992,9 @@ impl coordinator::coordinator_server::Coordinator for MonolithicCoordinator {
         // to every pending decode.
         self.deferred_replies.lock().unwrap().clear();
         *self.next_gid.lock().await = 1;
+        if let Some(imputation) = &self.loss_imputation {
+            imputation.next_shot();
+        }
         *self.next_cid.lock().await = 1;
         *self.next_eid.lock().await = 1;
         let mut pending_subgraphs = self.pending_subgraphs.lock().await;

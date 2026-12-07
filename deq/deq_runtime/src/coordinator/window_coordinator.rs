@@ -100,6 +100,7 @@
 
 use crate::bin;
 use crate::coordinator;
+use crate::coordinator::loss_handler::LossImputation;
 use crate::coordinator::{DecoderCacheKey, DecoderReweighting, FingerprintSource, LoadedDecoder, LossHandler, LossStrategy};
 use crate::decoder::DynDecoder;
 use crate::misc::index::CollectedIds;
@@ -337,8 +338,8 @@ pub struct WindowCoordinator {
     pub cancellation: RwLock<CancellationToken>,
     /// Tracks active spawned tasks; reset() waits for all to finish before clearing state.
     pub task_counter: Arc<TaskCounter>,
-    /// Deterministic loss imputation keyed by seed, gadget, and measurement.
-    loss_imputation_seed: Option<u64>,
+    /// Deterministic loss imputation keyed by seed, shot, gadget, and measurement.
+    loss_imputation: Option<LossImputation>,
     /// Validated loss strategy, built from ``config.loss_strategy`` and
     /// ``config.loss_config`` at construction.
     pub loss_handler: LossHandler,
@@ -499,12 +500,10 @@ impl WindowCoordinator {
             .decoder_reweighting
             .use_loaded(config.persistent_decoder, gap_decoder.as_ref().unwrap_or(&decoder).features())
             .unwrap_or_else(|error| panic!("invalid gap decoder reweighting configuration: {error}"));
-        let loss_imputation_seed = if config.loss_random_imputation {
+        let loss_imputation = config.loss_random_imputation.then(|| {
             use rand::Rng;
-            Some(config.loss_random_imputation_seed.unwrap_or_else(|| rand::rng().next_u64()))
-        } else {
-            None
-        };
+            LossImputation::new(config.loss_random_imputation_seed.unwrap_or_else(|| rand::rng().next_u64()))
+        });
         let loss_handler = LossHandler::new(config.loss_strategy, config.loss_config.clone())
             .unwrap_or_else(|error| panic!("invalid loss configuration: {error}"));
         let forced_gap_state = config.forced_gap.then(|| RwLock::new(ForcedGapState::new()));
@@ -552,7 +551,7 @@ impl WindowCoordinator {
             forced_gap_state,
             cancellation: RwLock::default(),
             task_counter: TaskCounter::new(),
-            loss_imputation_seed,
+            loss_imputation,
             loss_handler,
             use_loaded_reweights,
             trace_shot: Arc::new(Mutex::new(trace::Shot::default())),
